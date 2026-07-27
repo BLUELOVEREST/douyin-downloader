@@ -2,12 +2,27 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-RUN apt-get update && \
+ARG APT_MIRROR
+ARG APT_SECURITY_MIRROR
+ARG PIP_INDEX_URL
+
+RUN if [ -n "${APT_MIRROR}" ]; then \
+        SECURITY_MIRROR="${APT_SECURITY_MIRROR:-${APT_MIRROR}-security}" && \
+        sed -i \
+            -e "s|http://deb.debian.org/debian-security|${SECURITY_MIRROR}|g" \
+            -e "s|http://security.debian.org/debian-security|${SECURITY_MIRROR}|g" \
+            -e "s|http://deb.debian.org/debian|${APT_MIRROR}|g" \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true; \
+    fi && \
+    apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl gcc && \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN if [ -n "${PIP_INDEX_URL}" ]; then \
+        pip config set global.index-url "${PIP_INDEX_URL}"; \
+    fi && \
+    pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 RUN pip install --no-cache-dir ".[server]"

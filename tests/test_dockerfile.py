@@ -22,3 +22,13 @@ def test_dockerfile_has_rest_healthcheck():
     assert "curl" in dockerfile
     assert "HEALTHCHECK" in dockerfile
     assert "http://127.0.0.1:18064/api/v1/health" in dockerfile
+
+
+def test_dockerfile_accepts_build_time_mirrors():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+
+    assert "ARG APT_MIRROR" in dockerfile
+    assert "ARG APT_SECURITY_MIRROR" in dockerfile
+    assert "ARG PIP_INDEX_URL" in dockerfile
+    assert "http://deb.debian.org/debian" in dockerfile
+    assert "pip config set global.index-url" in dockerfile
