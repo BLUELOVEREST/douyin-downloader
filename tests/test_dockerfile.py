@@ -1,0 +1,24 @@
+from pathlib import Path
+
+
+def test_dockerfile_defaults_to_rest_service_mode():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+
+    assert 'EXPOSE 18064' in dockerfile
+    assert 'pip install --no-cache-dir ".[server]"' in dockerfile
+    assert 'CMD ["-c", "/app/config.yml", "--serve", "--serve-host", "0.0.0.0", "--serve-port", "18064"]' in dockerfile
+
+
+def test_dockerfile_declares_only_downloads_volume():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+
+    assert 'VOLUME ["/downloads"]' in dockerfile
+    assert 'VOLUME ["/downloads", "/app/config.yml"]' not in dockerfile
+
+
+def test_dockerfile_has_rest_healthcheck():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+
+    assert "curl" in dockerfile
+    assert "HEALTHCHECK" in dockerfile
+    assert "http://127.0.0.1:18064/api/v1/health" in dockerfile

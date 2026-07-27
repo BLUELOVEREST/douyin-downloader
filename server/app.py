@@ -9,6 +9,7 @@ fastapi/uvicorn 是**可选**依赖。若未安装，导入本模块会 ImportEr
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List
 
@@ -20,6 +21,17 @@ from config import ConfigLoader
 from control import QueueManager, RateLimiter, RetryHandler
 from core import DouyinAPIClient, DownloaderFactory, URLParser
 from server.jobs import JobManager
+from server.karakeep import (
+    create_job_response,
+    enforce_karakeep_url_type,
+    failure_response,
+    get_manifest_path,
+    job_response,
+    read_manifest_offset,
+    read_manifest_records_after,
+    to_karakeep_item,
+    validate_karakeep_url,
+)
 from storage import FileManager
 from utils.logger import setup_logger
 from utils.validators import is_short_url, normalize_short_url
@@ -73,9 +85,15 @@ class _ServerDeps:
         self.rate_limiter = RateLimiter(max_per_second=float(config.get("rate_limit", 2) or 2))
         self.retry_handler = RetryHandler(max_retries=int(config.get("retry_times", 3) or 3))
         self.queue_manager = QueueManager(max_workers=int(config.get("thread", 5) or 5))
+        self.manifest_lock = asyncio.Lock()
 
 
-async def _execute_download(url: str, deps: "_ServerDeps") -> Dict[str, int]:
+async def _execute_download(
+    url: str,
+    deps: "_ServerDeps",
+    *,
+    enforce_karakeep_types: bool = False,
+) -> Dict[str, int]:
     """简化版 download_url：只负责执行并返回成功/失败计数。
 
     有意不复用 cli.main.download_url —— 后者绑定了 progress_display 的 rich 状态。
@@ -97,6 +115,9 @@ async def _execute_download(url: str, deps: "_ServerDeps") -> Dict[str, int]:
         parsed = URLParser.parse(url)
         if not parsed:
             raise RuntimeError(f"Unsupported URL: {url}")
+
+        if enforce_karakeep_types:
+            enforce_karakeep_url_type(parsed)
 
         downloader = DownloaderFactory.create(
             parsed["type"],
@@ -122,17 +143,42 @@ async def _execute_download(url: str, deps: "_ServerDeps") -> Dict[str, int]:
         }
 
 
+async def _execute_download_with_manifest(url: str, deps: "_ServerDeps") -> Dict[str, Any]:
+    async with deps.manifest_lock:
+        manifest_path = get_manifest_path(deps.config)
+        manifest_offset = read_manifest_offset(manifest_path)
+
+        counts = await _execute_download(url, deps, enforce_karakeep_types=True)
+        records = await read_manifest_records_after(manifest_path, manifest_offset)
+        counts["items"] = [
+            to_karakeep_item(record, base_path=manifest_path.parent)
+            for record in records
+        ]
+        return counts
+
+
 def build_app(config: ConfigLoader) -> FastAPI:
     deps = _ServerDeps(config)
 
-    async def executor(url: str) -> Dict[str, int]:
+    async def rest_executor(url: str) -> Dict[str, int]:
         return await _execute_download(url, deps)
+
+    async def karakeep_executor(url: str) -> Dict[str, Any]:
+        return await _execute_download_with_manifest(url, deps)
 
     server_cfg = config.get("server") or {}
     if not isinstance(server_cfg, dict):
         server_cfg = {}
     manager = JobManager(
-        executor=executor,
+        executor=rest_executor,
+        max_concurrency=int(config.get("thread", 2) or 2),
+        max_jobs=int(server_cfg.get("max_jobs") or JobManager.DEFAULT_MAX_JOBS),
+        job_ttl_seconds=float(
+            server_cfg.get("job_ttl_seconds") or JobManager.DEFAULT_JOB_TTL_SECONDS
+        ),
+    )
+    karakeep_manager = JobManager(
+        executor=karakeep_executor,
         max_concurrency=int(config.get("thread", 2) or 2),
         max_jobs=int(server_cfg.get("max_jobs") or JobManager.DEFAULT_MAX_JOBS),
         job_ttl_seconds=float(
@@ -143,6 +189,7 @@ def build_app(config: ConfigLoader) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
+        await karakeep_manager.shutdown()
         await manager.shutdown()
 
     app = FastAPI(
@@ -152,6 +199,7 @@ def build_app(config: ConfigLoader) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.job_manager = manager
+    app.state.karakeep_job_manager = karakeep_manager
     app.state.deps = deps
 
     @app.get("/api/v1/health")
@@ -176,6 +224,23 @@ def build_app(config: ConfigLoader) -> FastAPI:
     async def list_jobs() -> Dict[str, List[Dict[str, Any]]]:
         jobs = await manager.list_jobs()
         return {"jobs": [j.to_dict() for j in jobs]}
+
+    @app.post("/api/karakeep/v1/douyin/download")
+    async def karakeep_create_job(req: DownloadRequest):
+        validation_error = validate_karakeep_url(req.url)
+        if validation_error is not None:
+            reason, message = validation_error
+            return failure_response(reason, message, url=req.url)
+
+        job = await karakeep_manager.submit(req.url.strip())
+        return create_job_response(job)
+
+    @app.get("/api/karakeep/v1/douyin/jobs/{job_id}")
+    async def karakeep_get_job(job_id: str):
+        job = await karakeep_manager.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return job_response(job)
 
     return app
 

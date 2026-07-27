@@ -6,13 +6,8 @@
 import asyncio
 from typing import Dict
 
+import httpx
 import pytest
-
-try:
-    from fastapi.testclient import TestClient  # type: ignore
-except ImportError:  # pragma: no cover
-    pytest.skip("fastapi not installed", allow_module_level=True)
-
 
 from config import ConfigLoader
 from server.app import build_app
@@ -37,6 +32,30 @@ async def test_job_manager_runs_executor(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_job_manager_stores_executor_result(tmp_path):
+    result = {
+        "total": 1,
+        "success": 1,
+        "failed": 0,
+        "skipped": 0,
+        "items": [{"awemeId": "123"}],
+    }
+
+    async def fake_executor(url: str) -> Dict[str, int]:
+        return result
+
+    manager = JobManager(executor=fake_executor, max_concurrency=2)
+    job = await manager.submit("https://example/one")
+
+    await asyncio.wait_for(job._task, timeout=2.0)
+    fetched = await manager.get(job.job_id)
+
+    assert fetched is not None
+    assert fetched.result == result
+    assert fetched.to_dict()["result"] == result
+
+
+@pytest.mark.asyncio
 async def test_job_manager_marks_failure_on_executor_error(tmp_path):
     async def boom(url: str) -> Dict[str, int]:
         raise RuntimeError("bad url")
@@ -51,18 +70,23 @@ async def test_job_manager_marks_failure_on_executor_error(tmp_path):
     assert "bad url" in fetched.error
 
 
-def test_health_endpoint(tmp_path):
+@pytest.mark.asyncio
+async def test_health_endpoint(tmp_path):
     config = ConfigLoader(None)
     config.update(path=str(tmp_path))
     app = build_app(config)
 
-    with TestClient(app) as client:
-        resp = client.get("/api/v1/health")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/health")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+    await app.state.job_manager.shutdown()
 
 
-def test_download_endpoint_creates_job(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_download_endpoint_creates_job(tmp_path, monkeypatch):
     config = ConfigLoader(None)
     config.update(path=str(tmp_path))
     app = build_app(config)
@@ -73,8 +97,12 @@ def test_download_endpoint_creates_job(tmp_path, monkeypatch):
 
     app.state.job_manager.executor = fake_executor
 
-    with TestClient(app) as client:
-        resp = client.post("/api/v1/download", json={"url": "https://www.douyin.com/video/123"})
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/download",
+            json={"url": "https://www.douyin.com/video/123"},
+        )
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] in ("pending", "running", "success")
@@ -83,33 +111,76 @@ def test_download_endpoint_creates_job(tmp_path, monkeypatch):
 
         job_id = data["job_id"]
         # job 列表应包含该 id
-        list_resp = client.get("/api/v1/jobs")
+        list_resp = await client.get("/api/v1/jobs")
         assert list_resp.status_code == 200
         ids = [j["job_id"] for j in list_resp.json()["jobs"]]
         assert job_id in ids
 
         # 详情接口
-        detail = client.get(f"/api/v1/jobs/{job_id}")
+        detail = await client.get(f"/api/v1/jobs/{job_id}")
         assert detail.status_code == 200
         assert detail.json()["job_id"] == job_id
 
+    await app.state.job_manager.shutdown()
 
-def test_download_endpoint_rejects_empty_url(tmp_path):
+
+@pytest.mark.asyncio
+async def test_download_endpoint_uses_plain_rest_job_manager(tmp_path):
     config = ConfigLoader(None)
     config.update(path=str(tmp_path))
     app = build_app(config)
-    with TestClient(app) as client:
-        resp = client.post("/api/v1/download", json={"url": ""})
-        assert resp.status_code == 400
+
+    async def fake_rest_executor(url: str) -> Dict[str, int]:
+        return {"total": 1, "success": 1, "failed": 0, "skipped": 0}
+
+    async def fake_karakeep_executor(url: str) -> Dict[str, int]:
+        return {"total": 1, "success": 1, "failed": 0, "skipped": 0, "items": []}
+
+    app.state.job_manager.executor = fake_rest_executor
+    app.state.karakeep_job_manager.executor = fake_karakeep_executor
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/download",
+            json={"url": "https://www.douyin.com/video/123"},
+        )
+        job_id = resp.json()["job_id"]
+        job = await app.state.job_manager.get(job_id)
+        await asyncio.wait_for(job._task, timeout=2.0)
+
+        detail = await client.get(f"/api/v1/jobs/{job_id}")
+
+    assert detail.json()["result"] == {"total": 1, "success": 1, "failed": 0, "skipped": 0}
+
+    await app.state.karakeep_job_manager.shutdown()
+    await app.state.job_manager.shutdown()
 
 
-def test_get_unknown_job_returns_404(tmp_path):
+@pytest.mark.asyncio
+async def test_download_endpoint_rejects_empty_url(tmp_path):
     config = ConfigLoader(None)
     config.update(path=str(tmp_path))
     app = build_app(config)
-    with TestClient(app) as client:
-        resp = client.get("/api/v1/jobs/unknown-id")
-        assert resp.status_code == 404
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/v1/download", json={"url": ""})
+
+    assert resp.status_code == 400
+    await app.state.job_manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_get_unknown_job_returns_404(tmp_path):
+    config = ConfigLoader(None)
+    config.update(path=str(tmp_path))
+    app = build_app(config)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/jobs/unknown-id")
+
+    assert resp.status_code == 404
+    await app.state.job_manager.shutdown()
 
 
 def test_build_app_shares_deps_across_requests(tmp_path):

@@ -116,8 +116,24 @@ After logging into Douyin, return to the terminal and press Enter. Cookies will 
 
 ```bash
 docker build -t douyin-downloader .
-docker run -v $(pwd)/config.yml:/app/config.yml -v $(pwd)/Downloaded:/app/Downloaded douyin-downloader
+docker run --rm \
+  -p 18064:18064 \
+  -v $(pwd)/config.yml:/app/config.yml:ro \
+  -v $(pwd)/Downloaded:/downloads \
+  douyin-downloader
 ```
+
+The container defaults to REST API server mode:
+
+```bash
+python run.py -c /app/config.yml --serve --serve-host 0.0.0.0 --serve-port 18064
+```
+
+For Karakeep sidecar use, set `path: /downloads` in `config.yml` and mount the
+same host directory into Karakeep workers at `/downloads`.
+
+See [Docker Deployment](docs/deployment.md) for Docker Compose, GHCR images,
+Karakeep endpoint wiring, and troubleshooting.
 
 ## Minimal Working Config
 
@@ -347,6 +363,8 @@ Endpoints:
 | GET | `/api/v1/jobs/{job_id}` | Get a specific job's status/counts |
 | GET | `/api/v1/jobs` | List recent jobs (TTL + capacity capped) |
 | GET | `/api/v1/health` | Health probe |
+| POST | `/api/karakeep/v1/douyin/download` | Submit a single-item Douyin URL for Karakeep |
+| GET | `/api/karakeep/v1/douyin/jobs/{jobId}` | Poll Karakeep job status and downloaded files |
 
 Finished jobs are pruned by TTL (default 24h) and max-jobs (default 500) — in-flight jobs are never pruned. Configure via `server.max_jobs` / `server.job_ttl_seconds`.
 

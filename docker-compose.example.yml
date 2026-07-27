@@ -1,0 +1,25 @@
+services:
+  douyin-downloader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: douyin-downloader:latest
+    container_name: douyin-downloader
+    restart: unless-stopped
+    ports:
+      - "18064:18064"
+    environment:
+      DOUYIN_PATH: /downloads
+      # Optional overrides:
+      # DOUYIN_COOKIE: "msToken=...; ttwid=...; odin_tt=...; passport_csrf_token=..."
+      # DOUYIN_THREAD: "2"
+      # DOUYIN_PROXY: "http://host.docker.internal:7890"
+    volumes:
+      - ./config.yml:/app/config.yml:ro
+      - ./data/douyin-downloads:/downloads
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18064/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
