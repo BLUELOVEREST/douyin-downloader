@@ -102,12 +102,55 @@ volumes:
 
 ## Published Images
 
+### Current Fork Policy
+
+Current maintained remotes:
+
+```text
+origin  Gitea code archive and Gitea Actions test builds
+github  GitHub fork at git@github.com:BLUELOVEREST/douyin-downloader.git
+upstream original project
+```
+
+Keep development branches synchronized to both Gitea and the GitHub fork:
+
+```bash
+git push origin karakeep-offline-archive
+git push github karakeep-offline-archive
+```
+
+Gitea image builds are supported for this repository. The test tag
+`v2.0.0-eric.2` was built successfully by Gitea Actions and published to:
+
+```text
+192.168.200.101:54453/zhangzhicheng/eric-douyin-downloader:v2.0.0-eric.2
+192.168.200.101:54453/zhangzhicheng/eric-douyin-downloader:latest
+```
+
+The Gitea workflow builds only `linux/amd64` and uses the Tsinghua Debian and
+PyPI mirrors during the Docker build. This is fast enough for the Douyin
+resolver, unlike the larger Karakeep AIO image where GitHub remains the
+preferred image builder.
+
+To trigger a Gitea resolver image build, create the next `v*` tag and push it
+to `origin`:
+
+```bash
+git tag v2.0.0-eric.3
+git push origin v2.0.0-eric.3
+```
+
+Push tags to `github` only when you intentionally want the GitHub fork workflow
+to build and publish GHCR images.
+
+### GitHub Images
+
 The GitHub Actions workflow publishes multi-arch images to GHCR when a tag
 matching `v*` is pushed:
 
 ```bash
 git tag v2.0.1
-git push origin v2.0.1
+git push github v2.0.1
 ```
 
 The workflow builds `linux/amd64` and `linux/arm64` images, then pushes a
