@@ -34,6 +34,7 @@ from server.karakeep import (
 )
 from storage import FileManager
 from utils.logger import setup_logger
+from utils.cookie_utils import parse_cookie_header
 from utils.validators import is_short_url, normalize_short_url
 
 logger = setup_logger("REST")
@@ -47,6 +48,10 @@ class JobResponse(BaseModel):
     job_id: str
     status: str
     url: str
+
+
+class RuntimeConfigRequest(BaseModel):
+    douyinCookie: str | None = None
 
 
 class _ServerDeps:
@@ -205,6 +210,24 @@ def build_app(config: ConfigLoader) -> FastAPI:
     @app.get("/api/v1/health")
     async def health() -> Dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/karakeep/v1/config")
+    async def karakeep_config() -> Dict[str, Any]:
+        return {
+            "douyinCookie": {
+                "configured": bool(deps.cookie_manager.get_cookies()),
+                "source": "runtime",
+            }
+        }
+
+    @app.put("/api/karakeep/v1/config")
+    async def karakeep_update_config(req: RuntimeConfigRequest) -> Dict[str, Any]:
+        cookie = (req.douyinCookie or "").strip()
+        if cookie:
+            deps.cookie_manager.set_cookies(parse_cookie_header(cookie))
+        else:
+            deps.cookie_manager.clear_cookies()
+        return await karakeep_config()
 
     @app.post("/api/v1/download", response_model=JobResponse)
     async def create_job(req: DownloadRequest) -> JobResponse:

@@ -86,6 +86,28 @@ async def test_health_endpoint(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_karakeep_config_updates_runtime_cookie(tmp_path):
+    config = ConfigLoader(None)
+    config.update(path=str(tmp_path))
+    app = build_app(config)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.put(
+            "/api/karakeep/v1/config",
+            json={"douyinCookie": "ttwid=one; passport_csrf_token=two"},
+        )
+        status = await client.get("/api/karakeep/v1/config")
+
+    assert resp.status_code == 200
+    assert status.json()["douyinCookie"]["configured"] is True
+    assert app.state.deps.cookie_manager.get_cookies()["ttwid"] == "one"
+    assert app.state.deps.cookie_manager.get_cookies()["passport_csrf_token"] == "two"
+    await app.state.karakeep_job_manager.shutdown()
+    await app.state.job_manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_download_endpoint_creates_job(tmp_path, monkeypatch):
     config = ConfigLoader(None)
     config.update(path=str(tmp_path))
