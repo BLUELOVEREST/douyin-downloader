@@ -5,7 +5,7 @@ def test_dockerfile_defaults_to_rest_service_mode():
     dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
 
     assert 'EXPOSE 18064' in dockerfile
-    assert 'pip install --no-cache-dir ".[server,browser]"' in dockerfile
+    assert 'pip install --no-cache-dir ".[server,browser,resolver]"' in dockerfile
     assert "chromium" in dockerfile
     assert "DOUYIN_BROWSER_EXECUTABLE=/usr/bin/chromium" in dockerfile
     assert 'CMD ["-c", "/app/config.yml", "--serve", "--serve-host", "0.0.0.0", "--serve-port", "18064"]' in dockerfile

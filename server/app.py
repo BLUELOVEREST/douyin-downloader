@@ -21,7 +21,8 @@ from auth import CookieManager
 from config import ConfigLoader
 from control import QueueManager, RateLimiter, RetryHandler
 from core import UNSUPPORTED_URL_TYPE_DETAIL, DownloaderFactory, URLParser
-from server.browser_detail import BrowserDetailClient as DouyinAPIClient
+from server.dtk_detail import DtkDetailClient as DouyinAPIClient
+from server.dtk_detail import ResolverVideoDownloader
 from server.jobs import JobManager
 from server.karakeep import (
     create_job_response,
@@ -40,6 +41,12 @@ from utils.logger import setup_logger
 from utils.validators import is_short_url, normalize_short_url
 
 logger = setup_logger("REST")
+
+
+def _create_downloader(url_type, *args, **kwargs):
+    if url_type in ("video", "gallery"):
+        return ResolverVideoDownloader(*args, **kwargs)
+    return DownloaderFactory.create(url_type, *args, **kwargs)
 
 
 class DownloadRequest(BaseModel):
@@ -132,7 +139,7 @@ async def _execute_download(
         if unsupported:
             raise RuntimeError(unsupported)
 
-        downloader = DownloaderFactory.create(
+        downloader = _create_downloader(
             parsed["type"],
             deps.config,
             api_client,

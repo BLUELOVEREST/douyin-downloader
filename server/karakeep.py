@@ -197,6 +197,12 @@ def create_job_response(job: DownloadJob) -> Dict[str, Any]:
 def _reason_from_error(error: Optional[str]) -> str:
     if not error:
         return "DOWNLOAD_FAILED"
+    normalized = error[len("RuntimeError: "):] if error.startswith("RuntimeError: ") else error
+    code = normalized.split(":", 1)[0]
+    if code in RETRYABLE_REASONS or code in {
+        "AUTH_REQUIRED", "CONTENT_UNAVAILABLE", "UPSTREAM_ERROR", "CONFIG_ERROR", "INVALID_URL",
+    }:
+        return code
     lowered = error.lower()
     if "resolve short url" in lowered:
         return "SHORT_URL_RESOLVE_FAILED"

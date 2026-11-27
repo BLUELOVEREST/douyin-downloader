@@ -67,9 +67,9 @@ def _run_execute_download(monkeypatch, tmp_path, config_updates: Dict[str, Any])
         staticmethod(lambda _u: {"type": "video", "aweme_id": "1"}),
     )
     monkeypatch.setattr(
-        server_app.DownloaderFactory,
-        "create",
-        staticmethod(lambda *_a, **_kw: _FakeDownloader()),
+        server_app,
+        "_create_downloader",
+        lambda *_a, **_kw: _FakeDownloader(),
     )
 
     asyncio.run(

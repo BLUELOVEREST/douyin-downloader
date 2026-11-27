@@ -40,6 +40,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+resolver = [
+    # Pin the tested DTK source snapshot; only its native modules are used.
+    # This extra requires Python >=3.12,<3.14 (DTK's supported range).
+    "dtk @ https://github.com/Evil0ctal/Douyin_TikTok_Download_API/archive/ed4ec42534b1194f8d8c18be7b4ba493334f5321.tar.gz",
+]
 browser = [
     "playwright>=1.40.0",
 ]
@@ -62,7 +67,7 @@ dev = [
     "hypothesis>=6.0",
 ]
 all = [
-    "douyin-dl-cli[browser,transcribe,server,dev]",
+    "douyin-dl-cli[browser,transcribe,server,resolver,dev]",
 ]
 
 [project.scripts]

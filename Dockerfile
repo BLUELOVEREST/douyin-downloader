@@ -25,7 +25,7 @@ RUN if [ -n "${PIP_INDEX_URL}" ]; then \
     pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-RUN pip install --no-cache-dir ".[server,browser]"
+RUN pip install --no-cache-dir ".[server,browser,resolver]"
 
 ENV DOUYIN_BROWSER_EXECUTABLE=/usr/bin/chromium
 
