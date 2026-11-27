@@ -72,3 +72,31 @@ Regression verification: full suite 1,239 passed / 1 skipped; focused adapter,
 server, proxy and Docker contract suite 37 passed (including the subsequently
 added rate-limit fallback regression). Ruff and `git diff --check` passed.
 No container build was performed in this local evaluation.
+
+## QNAP Chromium package installation failure
+
+The first Gitea image build (`v2.1.1-eric.1`, run 269) failed before Python
+dependencies were installed. A disposable container using the exact failed
+base digest reproduced systemd 257.13's post-installation error on QNAP
+kernel `5.10.60-qnap`: copying permissions for `/etc/group` returned ENOENT.
+
+A minimal syscall probe returned ENOENT for `fchmodat2(fd, "", 0644,
+AT_EMPTY_PATH)` on QNAP, while the same call returned ENOSYS on the local
+5.15 kernel. Regular `fchmod` succeeded in both environments. Systemd's
+`fchmod_opath` only falls back for ENOSYS/EPERM, explaining this failure.
+See the [systemd v257 implementation](https://github.com/systemd/systemd/blob/v257/src/basic/fs-util.c).
+
+The old production resolver also used Debian 13 but had neither Chromium nor
+systemd installed. Adding the browser fallback introduced this dependency path:
+Chromium's dependency resolution selected `dbus-user-session`, which requires
+systemd. Explicitly installing `dbus-x11` provides the alternative session bus
+without systemd. This keeps `python:3.12-slim`, the Debian distribution, and
+the browser fallback; it does not skip dpkg errors or alter NAS permissions.
+
+Verification on the same QNAP host and failed-build base image digest:
+installing `ca-certificates curl gcc chromium dbus-x11` succeeded, systemd was
+absent, and Chromium 156 headless rendered the test HTML successfully. The
+temporary container had no published ports or data mounts and was automatically
+removed. The focused Docker/adapter/server/proxy regression suite passed 38 tests.
+The complete resolver image still needs a new CI build; this check only verifies
+the previously failing system-package layer and browser startup.

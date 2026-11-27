@@ -6,6 +6,8 @@ ARG APT_MIRROR
 ARG APT_SECURITY_MIRROR
 ARG PIP_INDEX_URL
 
+# Select dbus-x11 so Chromium does not pull systemd via dbus-user-session.
+# systemd-sysusers hits QNAP's incompatible fchmodat2(AT_EMPTY_PATH) handling.
 RUN if [ -n "${APT_MIRROR}" ]; then \
         SECURITY_MIRROR="${APT_SECURITY_MIRROR:-${APT_MIRROR}-security}" && \
         sed -i \
@@ -15,7 +17,7 @@ RUN if [ -n "${APT_MIRROR}" ]; then \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true; \
     fi && \
     apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl gcc chromium && \
+    apt-get install -y --no-install-recommends ca-certificates curl gcc chromium dbus-x11 && \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

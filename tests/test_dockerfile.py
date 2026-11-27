@@ -34,3 +34,9 @@ def test_dockerfile_accepts_build_time_mirrors():
     assert "ARG PIP_INDEX_URL" in dockerfile
     assert "http://deb.debian.org/debian" in dockerfile
     assert "pip config set global.index-url" in dockerfile
+
+
+def test_chromium_uses_dbus_x11_instead_of_systemd_session_provider():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    install_line = next(line for line in dockerfile.splitlines() if 'apt-get install' in line)
+    assert 'chromium dbus-x11' in install_line
