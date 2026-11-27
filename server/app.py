@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException
@@ -19,7 +20,8 @@ from pydantic import BaseModel
 from auth import CookieManager
 from config import ConfigLoader
 from control import QueueManager, RateLimiter, RetryHandler
-from core import DouyinAPIClient, DownloaderFactory, URLParser
+from core import UNSUPPORTED_URL_TYPE_DETAIL, DownloaderFactory, URLParser
+from server.browser_detail import BrowserDetailClient as DouyinAPIClient
 from server.jobs import JobManager
 from server.karakeep import (
     create_job_response,
@@ -33,8 +35,8 @@ from server.karakeep import (
     validate_karakeep_url,
 )
 from storage import FileManager
-from utils.logger import setup_logger
 from utils.cookie_utils import parse_cookie_header
+from utils.logger import setup_logger
 from utils.validators import is_short_url, normalize_short_url
 
 logger = setup_logger("REST")
@@ -91,6 +93,7 @@ class _ServerDeps:
         self.retry_handler = RetryHandler(max_retries=int(config.get("retry_times", 3) or 3))
         self.queue_manager = QueueManager(max_workers=int(config.get("thread", 5) or 5))
         self.manifest_lock = asyncio.Lock()
+        self.browser_semaphore = asyncio.Semaphore(1)
 
 
 async def _execute_download(
@@ -110,6 +113,8 @@ async def _execute_download(
     async with DouyinAPIClient(
         deps.cookie_manager.get_cookies(),
         proxy=deps.config.get("proxy"),
+        browser_enabled=bool((deps.config.get("browser_fallback") or {}).get("enabled", True)),
+        browser_semaphore=deps.browser_semaphore,
     ) as api_client:
         if is_short_url(url):
             resolved = await api_client.resolve_short_url(normalize_short_url(url))
@@ -123,6 +128,9 @@ async def _execute_download(
 
         if enforce_karakeep_types:
             enforce_karakeep_url_type(parsed)
+        unsupported = UNSUPPORTED_URL_TYPE_DETAIL.get(str(parsed.get("type") or ""))
+        if unsupported:
+            raise RuntimeError(unsupported)
 
         downloader = DownloaderFactory.create(
             parsed["type"],
@@ -162,6 +170,21 @@ async def _execute_download_with_manifest(url: str, deps: "_ServerDeps") -> Dict
         return counts
 
 
+def _start_live_recovery(config: ConfigLoader):
+    from core.live_finalize import recover_recordings
+    from storage.live_recordings import journal_root
+
+    try:
+        root = journal_root(None, config.get("path") or ".")
+        paths = sorted(Path(root).glob("*.json"))
+        if not paths:
+            return None
+        return asyncio.create_task(recover_recordings(root, database=None, paths=paths))
+    except Exception:
+        logger.warning("Live recording recovery failed to start")
+        return None
+
+
 def build_app(config: ConfigLoader) -> FastAPI:
     deps = _ServerDeps(config)
 
@@ -193,7 +216,11 @@ def build_app(config: ConfigLoader) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        recovery = _start_live_recovery(config)
         yield
+        if recovery is not None and not recovery.done():
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
         await karakeep_manager.shutdown()
         await manager.shutdown()
 

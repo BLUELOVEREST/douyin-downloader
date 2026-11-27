@@ -9,15 +9,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from core import item_reasons
 from core.downloader_base import BaseDownloader, DownloadResult
 from core.ffmpeg import resolve_ffmpeg_path
+from core.metadata import build_author_home_url, extract_author_sec_uid
+from core.output_naming import plan_output_paths
 from utils.logger import setup_logger
-from utils.naming import (
-    DEFAULT_FILE_TEMPLATE,
-    DEFAULT_FOLDER_TEMPLATE,
-    build_live_context,
-    render_template,
-)
+from utils.naming import build_live_context
 
 logger = setup_logger("LiveReplayDownloader")
 LIVE_REPLAY_TIMEZONE = timezone(timedelta(hours=8))
@@ -35,7 +33,9 @@ class LiveReplayDownloader(BaseDownloader):
         if not episode_id:
             logger.error("No episode_id found in parsed URL")
             result.failed += 1
-            self._progress_advance_item("failed", "missing episode_id")
+            self._progress_advance_item(
+                "failed", "missing episode_id", item_reasons.FAIL_REPLAY_MISSING_ID
+            )
             return result
 
         self._progress_update_step("获取回放信息", f"episode_id={episode_id}")
@@ -43,14 +43,14 @@ class LiveReplayDownloader(BaseDownloader):
         if not episode:
             logger.error("Live replay episode not found: %s", episode_id)
             result.failed += 1
-            self._progress_advance_item("failed", episode_id)
+            self._progress_advance_item("failed", episode_id, item_reasons.FAIL_REPLAY_NOT_FOUND)
             return result
 
         room_id = str(episode.get("attach_room_id_str") or episode.get("attach_room_id") or "")
         if not room_id:
             logger.error("Live replay room_id missing: %s", episode_id)
             result.failed += 1
-            self._progress_advance_item("failed", episode_id)
+            self._progress_advance_item("failed", episode_id, item_reasons.FAIL_REPLAY_NO_ROOM)
             return result
 
         replay_id = str(parsed_url.get("replay_id") or "").strip() or None
@@ -60,14 +60,16 @@ class LiveReplayDownloader(BaseDownloader):
         if not replay:
             logger.error("Live replay playable info not found: %s", episode_id)
             result.failed += 1
-            self._progress_advance_item("failed", episode_id)
+            self._progress_advance_item("failed", episode_id, item_reasons.FAIL_REPLAY_NO_PLAYBACK)
             return result
 
         video_url, audio_url = self._select_playback_tracks(self._play_urls(replay))
         if not video_url:
             logger.error("No playable live replay video URL: %s", episode_id)
             result.failed += 1
-            self._progress_advance_item("failed", episode_id)
+            self._progress_advance_item(
+                "failed", episode_id, item_reasons.FAIL_REPLAY_NO_VIDEO_TRACK
+            )
             return result
 
         save_dir, file_stem = self._plan_output_paths(episode, replay, episode_id)
@@ -75,17 +77,25 @@ class LiveReplayDownloader(BaseDownloader):
         video_path = save_dir / f"{file_stem}.video.mp4"
         audio_path = save_dir / f"{file_stem}.audio.mp4"
 
+        if self.progress_reporter:
+            emit_start = getattr(self.progress_reporter, "on_item_start", None)
+            if callable(emit_start):
+                try:
+                    emit_start(aweme_id=episode_id, index=0, total=1, title=final_path.name)
+                except Exception as exc:
+                    logger.debug("Progress on_item_start failed: %s", exc)
+
         self._progress_update_step("下载回放视频", final_path.name)
-        if not await self._download_track(video_url, video_path):
+        if not await self._download_track(video_url, video_path, aweme_id=episode_id):
             result.failed += 1
-            self._progress_advance_item("failed", episode_id)
+            self._progress_advance_item("failed", episode_id, item_reasons.FAIL_REPLAY_VIDEO_TRACK)
             return result
 
         output_paths: List[Path]
         remux_status = "merged"
         if audio_url:
             self._progress_update_step("下载回放音频", final_path.name)
-            if not await self._download_track(audio_url, audio_path):
+            if not await self._download_track(audio_url, audio_path, aweme_id=episode_id):
                 logger.warning(
                     "Live replay audio download failed; keeping video track: %s", episode_id
                 )
@@ -165,7 +175,6 @@ class LiveReplayDownloader(BaseDownloader):
         owner = episode.get("owner") if isinstance(episode.get("owner"), dict) else {}
         author_name = str(owner.get("nickname") or "unknown").strip() or "unknown"
         started_at = self._started_at(episode)
-        date = started_at.strftime("%Y-%m-%d_%H%M")
         context = build_live_context(
             room_id=episode_id,
             title=title,
@@ -173,21 +182,14 @@ class LiveReplayDownloader(BaseDownloader):
             started_at=started_at,
             mode="live_replay",
         )
-        filename_template = self.config.get("filename_template") or DEFAULT_FILE_TEMPLATE
-        folder_template = self.config.get("folder_template") or DEFAULT_FOLDER_TEMPLATE
-        file_stem = render_template(filename_template, context, fallback=f"{date}_{episode_id}")
-        folder_name = render_template(folder_template, context, fallback=f"{date}_{episode_id}")
-        save_dir = self.file_manager.get_save_path(
-            author_name=author_name,
+        # 让「打开输出文件夹」落到该作者目录而不是下载根目录。
+        author_dir_style = self.config.get("author_dir") or "nickname"
+        self._report_author_output_dir(author_name, None, author_dir_style)
+        save_dir, file_stem = plan_output_paths(
+            file_manager=self.file_manager,
+            config=self.config,
+            context=context,
             mode="live_replay",
-            aweme_title=title,
-            aweme_id=episode_id,
-            folderstyle=self.config.get("folderstyle", True),
-            download_date=date,
-            folder_name=folder_name,
-            author_sec_uid=None,
-            author_dir_style=self.config.get("author_dir") or "nickname",
-            group_by_mode=self.config.get("group_by_mode", True),
         )
         return save_dir, file_stem
 
@@ -202,7 +204,7 @@ class LiveReplayDownloader(BaseDownloader):
         except (OSError, OverflowError, TypeError, ValueError):
             return datetime.now(LIVE_REPLAY_TIMEZONE)
 
-    async def _download_track(self, url: str, target_path: Path) -> bool:
+    async def _download_track(self, url: str, target_path: Path, *, aweme_id: str) -> bool:
         target_path.parent.mkdir(parents=True, exist_ok=True)
         session = await self.api_client.get_session()
         return bool(
@@ -211,6 +213,7 @@ class LiveReplayDownloader(BaseDownloader):
                 target_path,
                 session,
                 headers=self._download_headers(),
+                on_progress=self._make_item_progress(aweme_id),
             )
         )
 
@@ -297,6 +300,13 @@ class LiveReplayDownloader(BaseDownloader):
         title = str(replay.get("title") or episode.get("title") or "直播回放")
         owner = episode.get("owner") if isinstance(episode.get("owner"), dict) else {}
         author_name = str(owner.get("nickname") or "unknown")
+        # `owner` is the author block for a replay episode; reuse the shared
+        # extractor so the trim / type defences stay in one place. Live replay
+        # payloads have not been observed carrying sec_uid, so this usually
+        # resolves to None — the DB column then stores NULL (same as the video
+        # and music paths) and the manifest records "" like any other unknown
+        # author.
+        owner_sec_uid = extract_author_sec_uid({"author": owner})
         metadata_json = json.dumps(
             {"episode": episode, "replay": replay, "remux_status": remux_status},
             ensure_ascii=False,
@@ -312,7 +322,7 @@ class LiveReplayDownloader(BaseDownloader):
                     "create_time": int(self._started_at(episode).timestamp()),
                     "file_path": str(save_dir),
                     "metadata": metadata_json,
-                    "author_sec_uid": "",
+                    "author_sec_uid": owner_sec_uid,
                     "cover_urls": json.dumps([]),
                     "job_id": self.job_id or "",
                 }
@@ -323,6 +333,8 @@ class LiveReplayDownloader(BaseDownloader):
                 "date": self._started_at(episode).strftime("%Y-%m-%d_%H%M"),
                 "aweme_id": episode_id,
                 "author_name": author_name,
+                "author_sec_uid": owner_sec_uid or "",
+                "author_url": build_author_home_url(owner_sec_uid) or "",
                 "desc": title,
                 "media_type": "live_replay",
                 "mode": "live_replay",

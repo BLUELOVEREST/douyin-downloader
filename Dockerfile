@@ -15,7 +15,7 @@ RUN if [ -n "${APT_MIRROR}" ]; then \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true; \
     fi && \
     apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl gcc && \
+    apt-get install -y --no-install-recommends ca-certificates curl gcc chromium && \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
@@ -25,7 +25,9 @@ RUN if [ -n "${PIP_INDEX_URL}" ]; then \
     pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-RUN pip install --no-cache-dir ".[server]"
+RUN pip install --no-cache-dir ".[server,browser]"
+
+ENV DOUYIN_BROWSER_EXECUTABLE=/usr/bin/chromium
 
 RUN mkdir -p /downloads
 

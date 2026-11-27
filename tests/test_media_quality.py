@@ -143,6 +143,17 @@ class TestPickPlayAddrByQuality:
         assert best is not None
         assert best["url_list"] == ["https://1080p-width-only/v"]
 
+    def test_original_picks_same_tier_as_highest(self):
+        """original 只是「highest + 探测原画」，挑档阶段必须与 highest 完全一致。
+
+        锁住这条，防止后来者给 _pick_play_addr_by_quality 加 original 分支：
+        未知值落默认分支（最高分辨率）本身就是正确行为。
+        """
+        video = self._three_tier_video()
+        assert BaseDownloader._pick_play_addr_by_quality(
+            video, "original"
+        ) is BaseDownloader._pick_play_addr_by_quality(video, "highest")
+
     def test_lowest_picks_min_bit_rate(self):
         video = self._three_tier_video()
         best = BaseDownloader._pick_play_addr_by_quality(video, "lowest")
@@ -226,7 +237,7 @@ def test_collect_image_live_urls_prefers_high_bitrate(tmp_path):
     }
 
     urls = downloader._collect_image_live_urls(aweme_data)
-    assert urls == ["https://high.example/live"]
+    assert urls == [(1, "https://high.example/live")]
 
 
 def test_note_aweme_without_gallery_assets_falls_back_to_video(tmp_path):
@@ -296,4 +307,4 @@ def test_collect_image_live_urls_uses_h264_variant_when_play_addr_missing(tmp_pa
     }
 
     urls = downloader._collect_image_live_urls(aweme_data)
-    assert urls == ["https://v3-web.douyinvod.com/live-h264.mp4"]
+    assert urls == [(1, "https://v3-web.douyinvod.com/live-h264.mp4")]
